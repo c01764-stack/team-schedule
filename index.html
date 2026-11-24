@@ -441,6 +441,14 @@
   tr.month-row td{background:color-mix(in srgb, var(--violet) 7%, var(--card)) !important;padding:7px 14px !important;font-size:13.5px;font-weight:800;color:var(--text);border-bottom:1px solid var(--border);}
   tr.month-row .mr-cnt{margin-left:8px;font-weight:700;color:var(--sub);font-size:12.5px;}
   tr.month-row:hover td{background:color-mix(in srgb, var(--violet) 7%, var(--card)) !important;}
+  /* 보류된 업무 — 완료 목록과 같은 틀, 색만 호박색 */
+  .badge.hold{background:#fef3c7;color:#92400e;}
+  .table-scroll tr.row-held td{color:var(--sub);}
+  details.hold-details tr.month-row td,
+  details.hold-details tr.month-row:hover td{background:color-mix(in srgb, #f59e0b 10%, var(--card)) !important;}
+  [data-theme="dark"] .badge.hold{background:rgba(245,158,11,.18);color:#fcd34d;}
+  [data-theme="clean"] .badge.hold{background:#fdf3dc;color:#8a5a00;}
+  [data-theme="paper"] .badge.hold{color:#8a5a00;}
   details.memo-old{margin-top:12px;border-top:1px dashed var(--border);padding-top:4px;}
   details.memo-old .memo-list{margin-top:8px;}
 
@@ -3453,6 +3461,10 @@ function canAddTaskNote(t){ return !!currentUser && (isAdmin || isTaskOwner(t));
 // 완료의 기준은 진행율 100%가 아니라 관리자의 완료 처리(completedAt)다.
 // 담당자가 100%까지 올려도 관리자가 확인하기 전에는 "완료 대기"로 남는다.
 function isTaskDone(t){ return !!t.completedAt; }
+// 보류: 관리자가 잠시 멈춰 둔 업무(heldAt). 진행 목록·지연·평균에서 빠지고 '보류된 업무'에 따로 모인다.
+// 완료 처리된 건은 보류로 치지 않는다.
+function isTaskHeld(t){ return !!t.heldAt && !t.completedAt; }
+function isTaskActive(t){ return !isTaskDone(t) && !isTaskHeld(t); }
 // 정·부가 모두 있으면 두 줄로 나눠 적는다. 한 줄로 이어 붙이면 좁은 칸에서
 // 꼬리표와 이름이 따로 떨어져 읽기 어렵다.
 function ownerLabel(t){
@@ -3494,16 +3506,28 @@ function barColor(progress, overdue){
 function taskRow(t, opts){
   opts = opts || {};
   const completed = !!opts.completed;
+  const held = !!opts.held;
   const info = dueInfo(t.due, t.progress, isTaskDone(t));
-  const color = barColor(t.progress, info.overdue);
-  const canProg = canEditProgress(t) && !completed;
+  if(held){ info.status = "보류"; info.badgeClass = "hold"; info.overdue = false; }
+  const color = held ? "var(--sub)" : barColor(t.progress, info.overdue);
+  const canProg = canEditProgress(t) && !completed && !held;
 
   const ddayCell = completed
     ? `<span class="dday ok">${t.completedAt ? fmtLocalDate(new Date(t.completedAt)) : '-'}</span>`
+    : held
+    ? `<span class="dday ok">${holdDay(t) || '-'}</span>`
     : `<span class="dday ${info.ddayClass}">${info.ddayText}</span>`;
 
   // 관리자는 전부, 담당자(정·부)는 진행율만.
-  const adminBtns = completed
+  const adminBtns = held
+    ? `
+        <button onclick="openEditDue('${t.id}')" title="마감일 변경">마감일</button>
+        <button onclick="openEditOwner('${t.id}')" title="담당자 변경">담당</button>
+        <button onclick="openTaskNotes('${t.id}')" title="기타 내용 보기·편집">기타</button>
+        <button onclick="unholdTask('${t.id}')" title="보류를 풀고 진행 목록으로 되돌리기">보류해제</button>
+        <button class="del" onclick="deleteTask('${t.id}')" title="삭제">삭제</button>
+      `
+    : completed
     ? `
         <button onclick="openEditDue('${t.id}')" title="마감일 변경">마감일</button>
         <button onclick="openEditOwner('${t.id}')" title="담당자 변경">담당</button>
@@ -3516,6 +3540,7 @@ function taskRow(t, opts){
         <button onclick="openEditOwner('${t.id}')" title="담당자 변경">담당</button>
         <button onclick="editProgress('${t.id}')" title="진행율 변경">진행율</button>
         <button onclick="openTaskNotes('${t.id}')" title="기타 내용 보기·편집">기타</button>
+        <button onclick="holdTask('${t.id}')" title="보류 처리 — 보류된 업무로 옮기기">보류</button>
         <button onclick="markComplete('${t.id}')" title="완료 처리">완료</button>
         <button class="del" onclick="deleteTask('${t.id}')" title="삭제">삭제</button>
       `;
@@ -3535,7 +3560,7 @@ function taskRow(t, opts){
       : `<span class="memo-empty">-</span>`);
 
   return `
-    <tr class="${info.overdue && !completed ? 'row-overdue' : ''} ${completed ? 'row-completed' : ''}" onclick="toggleRowOpen(this, event)">
+    <tr class="${info.overdue && !completed ? 'row-overdue' : ''} ${completed ? 'row-completed' : ''} ${held ? 'row-held' : ''}" onclick="toggleRowOpen(this, event)">
       <td data-label="업무 내용">${escapeHtml(t.title)}</td>
       <td data-label="담당자">${ownerLabel(t)}</td>
       <td data-label="마감일자">
@@ -3544,7 +3569,7 @@ function taskRow(t, opts){
           <span class="hist-link ${t.dueHistory && t.dueHistory.length ? '' : 'empty-hist'}" onclick="openHistory('${t.id}')">이력${t.dueHistory && t.dueHistory.length ? ' ' + t.dueHistory.length : ''}</span>
         </div>
       </td>
-      <td data-label="${completed ? '완료일' : 'D-Day'}">${ddayCell}</td>
+      <td data-label="${completed ? '완료일' : held ? '보류일' : 'D-Day'}">${ddayCell}</td>
       <td data-label="진행율">
         <div class="progress-cell prog-click" role="button" tabindex="0" title="눌러서 일자별 진행율 추이 보기"
              aria-label="진행율 ${t.progress}% — 일자별 추이 보기"
@@ -3602,13 +3627,36 @@ function doneToggle(team, open){
   if(open) doneOpen.add(team); else doneOpen.delete(team);
 }
 
+/* ---- 보류된 업무 월별 보기 (완료 목록과 같은 방식, 기준은 보류한 달) ---- */
+const holdMonthPick = {};      // 팀 -> 'all' | 'YYYY-MM'
+const holdOpen = new Set();    // 보류 목록을 펼쳐 둔 팀
+function holdDay(t){
+  const d = new Date(t.heldAt);
+  return isNaN(d) ? "" : fmtLocalDate(d);
+}
+function holdMonthList(list){
+  const map = new Map();
+  list.forEach(t => { const k = holdDay(t).slice(0, 7) || "기타"; if(!map.has(k)) map.set(k, []); map.get(k).push(t); });
+  return [...map.entries()].sort((a, b) => b[0].localeCompare(a[0])).map(([key, items]) => ({ key, items }));
+}
+function setHoldMonth(team, key){
+  holdMonthPick[team] = key;
+  holdOpen.add(team);
+  renderContent();
+}
+function holdToggle(team, open){
+  if(open) holdOpen.add(team); else holdOpen.delete(team);
+}
+
 function teamTable(teamKey){
   const meta = TEAM_META[teamKey];
   const all = tasks.filter(t=>t.team===teamKey);
   // 완료 여부는 관리자의 완료 처리(completedAt)로 가른다. 100%여도 처리 전이면 진행 목록에 남는다.
   // 마감일 없는 업무는 마감 있는 업무 뒤로 (등록순)
   const dueKey = t => t.due ? new Date(t.due).getTime() : Infinity;
-  const active = all.filter(t => !isTaskDone(t)).sort((a,b)=> (dueKey(a) - dueKey(b)) || 0);
+  const active = all.filter(isTaskActive).sort((a,b)=> (dueKey(a) - dueKey(b)) || 0);
+  const held = all.filter(isTaskHeld)
+    .sort((a,b)=> new Date(b.heldAt) - new Date(a.heldAt));
   const completed = all.filter(isTaskDone)
     .sort((a,b)=> new Date(b.completedAt || b.due) - new Date(a.completedAt || a.due));
 
@@ -3633,12 +3681,27 @@ function teamTable(teamKey){
         ${months.map(m => `<button type="button" class="${pick === m.key ? 'on' : ''}" onclick="setDoneMonth('${teamKey}','${m.key}')">${doneMonthLabel(m.key)} <b>${m.items.length}</b></button>`).join("")}
       </div>` : '';
 
+  // 보류된 업무 — 보류한 달별로 묶는다
+  const hMonths = holdMonthList(held);
+  let hPick = holdMonthPick[teamKey] || "all";
+  if(hPick !== "all" && !hMonths.some(m => m.key === hPick)) hPick = "all";
+  const hShown = hPick === "all" ? hMonths : hMonths.filter(m => m.key === hPick);
+  const heldRows = held.length
+    ? hShown.map(m => `<tr class="month-row"><td colspan="${colCount}"><span class="mr-label">${doneMonthLabel(m.key, true)}</span><span class="mr-cnt">${m.items.length}건</span></td></tr>`
+        + m.items.map(t=>taskRow(t, {held:true})).join("")).join("")
+    : `<tr><td colspan="${colCount}" class="empty">보류된 업무가 없습니다.</td></tr>`;
+  const hMonthChips = hMonths.length > 1
+    ? `<div class="done-months" role="tablist" aria-label="보류 월 선택">
+        <button type="button" class="${hPick === 'all' ? 'on' : ''}" onclick="setHoldMonth('${teamKey}','all')">전체 <b>${held.length}</b></button>
+        ${hMonths.map(m => `<button type="button" class="${hPick === m.key ? 'on' : ''}" onclick="setHoldMonth('${teamKey}','${m.key}')">${doneMonthLabel(m.key)} <b>${m.items.length}</b></button>`).join("")}
+      </div>` : '';
+
   return `
     <div class="team-section">
       <div class="team-title">
         <span class="team-dot ${meta.cls}"></span>
         <h2>${meta.label}</h2>
-        <span class="count">(진행 ${active.length}건 · 완료 ${completed.length}건)</span>
+        <span class="count">(진행 ${active.length}건 · 보류 ${held.length}건 · 완료 ${completed.length}건)</span>
       </div>
       <div class="table-scroll">
         <table>
@@ -3651,6 +3714,21 @@ function teamTable(teamKey){
           <tbody>${activeRows}</tbody>
         </table>
       </div>
+      <details class="completed-details hold-details"${holdOpen.has(teamKey) ? ' open' : ''} ontoggle="holdToggle('${teamKey}', this.open)">
+        <summary>보류된 업무 (${held.length}건)</summary>
+        ${hMonthChips}
+        <div class="table-scroll">
+          <table>
+            ${tableCols(isAdmin)}
+            <thead>
+              <tr>
+                <th>업무 내용</th><th>담당자</th><th>마감일자</th><th>보류일</th><th>진행율</th><th>상태</th><th>기타</th>${currentUser ? '<th>관리</th>' : ''}
+              </tr>
+            </thead>
+            <tbody>${heldRows}</tbody>
+          </table>
+        </div>
+      </details>
       <details class="completed-details"${doneOpen.has(teamKey) ? ' open' : ''} ontoggle="doneToggle('${teamKey}', this.open)">
         <summary>완료된 업무 (${completed.length}건)</summary>
         ${monthChips}
@@ -4973,11 +5051,11 @@ function buildWeeklyReportText(monday){
   Object.keys(TEAM_META).filter(k => !isProjectsTab(k)).forEach(teamKey => {
     const meta = TEAM_META[teamKey];
     const teamTasks = tasks.filter(t => t.team === teamKey && t.includeInReport !== false);
-    const overdue = teamTasks.filter(t => !isTaskDone(t) && t.progress < 100 && t.due && t.due < todayStr());
+    const overdue = teamTasks.filter(t => isTaskActive(t) && t.progress < 100 && t.due && t.due < todayStr());
 
     // 대시보드와 같은 기준 — 완료 처리된 건은 평균에서 뺀다
-    teamTasks.forEach(t => { if(!isTaskDone(t)){ progressSum += Number(t.progress); progressCount++; } });
-    totalActive += teamTasks.filter(t => !isTaskDone(t)).length;
+    teamTasks.forEach(t => { if(isTaskActive(t)){ progressSum += Number(t.progress); progressCount++; } });
+    totalActive += teamTasks.filter(isTaskActive).length;
     totalDone += teamTasks.filter(isTaskDone).length;
     totalOverdue += overdue.length;
 
@@ -4986,7 +5064,7 @@ function buildWeeklyReportText(monday){
       lines.push("등록된 업무가 없습니다.");
     } else {
       teamTasks.forEach((t, idx) => {
-        lines.push(`${idx + 1}. ${t.title} (${t.progress}%)`);
+        lines.push(`${idx + 1}. ${t.title} (${isTaskHeld(t) ? '보류 · ' : ''}${t.progress}%)`);
         if(t.memo) lines.push(t.memo);
         taskNotes(t).forEach(n => lines.push(n.text));
       });
@@ -6740,12 +6818,13 @@ function wkCard(u, color, s, e, weekAbs){
     const seg = (d > 0 || (w.created && to > 0)) ? `<i class="g" style="left:${lo}%;width:${hi - lo}%"></i>`
       : d < 0 ? `<i class="l" style="left:${lo}%;width:${hi - lo}%"></i>` : "";
     const team = TEAM_META[t.team] || TEAM_META.etc;
-    const late = t.due && !isTaskDone(t) && t.due < today;
+    const late = t.due && isTaskActive(t) && t.due < today;
     const meta = [
       role === "sub" ? "부 담당" : "",
       w.n > 1 ? `이 주 ${w.n}회 수정` : "",
       w.last ? `마지막 ${wkMD(w.last)}` : "",
-      t.due && !isTaskDone(t) ? `<span class="${late ? "late" : ""}">마감 ${wkMD(t.due)}${late ? " · 지연" : ""}</span>` : ""
+      isTaskHeld(t) ? "보류 중" : "",
+      t.due && isTaskActive(t) ? `<span class="${late ? "late" : ""}">마감 ${wkMD(t.due)}${late ? " · 지연" : ""}</span>` : ""
     ].filter(Boolean).join(" · ");
     return `<div class="wk-task" role="button" tabindex="0" title="눌러서 진행율 추이 보기"
         onclick="openProgressChart('${t.id}')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openProgressChart('${t.id}')}">
@@ -6902,9 +6981,34 @@ function markComplete(id){
   if(Number(t.progress) !== 100) recordProgress(t, 100);
   t.progress = 100;
   t.completedAt = new Date().toISOString();   // 완료의 기준은 이 값이다
+  delete t.heldAt; delete t.heldBy;
   taskDirty.set(t.id, t);
   render();
   persist(`업무 완료 처리: ${t.title}`);
+}
+
+function holdTask(id){
+  if(!isAdmin){ alert("관리자 모드에서만 처리할 수 있습니다."); return; }
+  const t = tasks.find(x=>x.id===id);
+  if(!t || isTaskDone(t)) return;
+  if(!confirm(`"${t.title}" 업무를 보류할까요?\n진행 목록에서 빠지고 아래 '보류된 업무'에 따로 보관됩니다.`)) return;
+  t.heldAt = new Date().toISOString();
+  t.heldBy = currentUser ? currentUser.name : "";
+  taskDirty.set(t.id, t);
+  holdOpen.add(t.team);
+  render();
+  persist(`업무 보류: ${t.title}`);
+}
+
+function unholdTask(id){
+  if(!isAdmin){ alert("관리자 모드에서만 처리할 수 있습니다."); return; }
+  const t = tasks.find(x=>x.id===id);
+  if(!t) return;
+  if(!confirm(`"${t.title}" 보류를 풀고 진행 목록으로 되돌릴까요?`)) return;
+  delete t.heldAt; delete t.heldBy;
+  taskDirty.set(t.id, t);
+  render();
+  persist(`업무 보류 해제: ${t.title}`);
 }
 
 function reopenTask(id){
