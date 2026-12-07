@@ -293,6 +293,12 @@
   .acct-table button{border:1.5px solid var(--border);background:transparent;border-radius:999px;padding:4px 9px;
     font-size:12px;cursor:pointer;color:var(--violet);font-weight:700;font-family:inherit;margin-left:4px;}
   .acct-table button.del{color:var(--red);}
+  .acct-table button.retire{color:#b45309;}
+  .acct-role.retired{background:#f1f5f9;color:#64748b;}
+  .acct-retired-at{display:block;margin-top:3px;font-size:11.5px;color:var(--sub);}
+  .acct-table td.acct-actions{white-space:normal;line-height:2.1;}
+  .acct-retired{margin-top:12px;}
+  .acct-retired summary{cursor:pointer;font-size:13px;font-weight:700;color:var(--sub);padding:4px 0;}
   .acct-role{display:inline-block;padding:2px 8px;border-radius:999px;font-size:11.5px;font-weight:700;}
   .acct-role.admin{background:#ede9fe;color:#6d28d9;}
   .acct-role.member{background:#e0f2fe;color:#0369a1;}
@@ -2145,6 +2151,7 @@ const LEGACY_ADMIN_KEY = "isAdminUnlocked_v1";
 
 let users = [];          // [{id, name, role, pwTemp, createdAt}]  (서버 ts_members, 비밀번호 정보 없음)
 let currentUser = null;  // {id, name, role}
+let retiredUsers = [];   // 퇴사 처리된 계정 [{id,name,role,retiredAt}] — 총관리자 계정 관리 화면 전용(그 밖에는 빈 배열)
 let userDirty = new Map(); // 호환용(이제 계정 변경은 서버 함수가 바로 처리한다)
 
 function findUser(id){
@@ -2552,6 +2559,7 @@ function openAccounts(){
     if(!own || isOwner) acts.push(`<button onclick="resetAccountPassword('${escapeHtml(u.id)}')">비번 초기화</button>`);
     if(isOwner && !own){
       acts.push(`<button onclick="toggleAccountRole('${escapeHtml(u.id)}')">${(u.role === 'leader' || u.role === 'admin') ? '팀원으로' : '팀장으로'}</button>`);
+      acts.push(`<button class="retire" onclick="retireAccount('${escapeHtml(u.id)}')" title="작성한 자료는 남기고 로그인·목록에서 빼기">퇴사처리</button>`);
       acts.push(`<button class="del" onclick="deleteAccount('${escapeHtml(u.id)}')">삭제</button>`);
     }
     return `
@@ -2562,6 +2570,22 @@ function openAccounts(){
       <td class="acct-actions">${acts.join("")}</td>
     </tr>`;
   }).join("");
+
+  // 퇴사자 목록(총관리자만) — 로그인·명단에서는 빠졌지만 작성 자료는 그대로. [복직]으로 되돌릴 수 있다
+  const retiredBlock = (isOwner && retiredUsers.length) ? `
+    <details class="acct-retired">
+      <summary>퇴사자 ${retiredUsers.length}명</summary>
+      <table class="acct-table">
+        <colgroup><col class="a-id"><col class="a-name"><col class="a-role"><col></colgroup>
+        <tbody>${retiredUsers.map(u => `
+          <tr>
+            <td><b>${escapeHtml(u.id)}</b></td>
+            <td>${escapeHtml(u.name)}</td>
+            <td><span class="acct-role retired">퇴사</span>${u.retiredAt ? `<span class="acct-retired-at">${escapeHtml(String(u.retiredAt).slice(0,10))}</span>` : ''}</td>
+            <td class="acct-actions"><button onclick="restoreAccount('${escapeHtml(u.id)}')">복직</button></td>
+          </tr>`).join("")}</tbody>
+      </table>
+    </details>` : '';
 
   const addForm = isOwner ? `
     <div class="acct-add">
@@ -2588,6 +2612,7 @@ function openAccounts(){
       <thead><tr><th>아이디</th><th>이름</th><th>역할</th><th></th></tr></thead>
       <tbody>${rows}</tbody>
     </table>
+    ${retiredBlock}
     ${addForm}
     <div class="modal-actions">
       <button class="btn-ghost" onclick="closeModal()">닫기</button>
@@ -2672,6 +2697,48 @@ async function toggleAccountRole(id){
     persist("역할 변경: " + u.name, { noLog: true });
   }catch(e){
     alert("역할 변경에 실패했습니다: " + (e.message || e));
+  }
+}
+
+// 퇴사 처리 — 작성한 업무·일정·전달사항·댓글은 그대로 두고, 로그인과 명단(담당자·전달 대상·확인 목록)에서만 뺀다
+async function retireAccount(id){
+  if(!isOwner) return;
+  const u = findUser(id);
+  if(!u) return;
+  if(u.role === "owner"){ alert("총관리자 계정은 퇴사 처리할 수 없습니다."); return; }
+  if(!confirm(
+    `${u.name}(${u.id})을(를) 퇴사 처리할까요?\n\n` +
+    `· 이 사람이 작성한 업무·일정·전달사항·댓글은 그대로 남습니다.\n` +
+    `· 더 이상 로그인할 수 없고, 주요 전달사항 확인 목록·개인 전달사항 칸·담당자 선택에서 빠집니다.\n` +
+    `· 계정 관리의 '퇴사자' 목록에서 [복직]으로 되돌릴 수 있습니다.`
+  )) return;
+  try{
+    const r = await sbAdmin("retire", { login_id: u.id });
+    addLog("change", "퇴사 처리: " + u.name);
+    await persist("퇴사 처리: " + u.name, { immediate: true, noLog: true });
+    await reloadAccounts();
+    openAccounts();
+    if(r && r.elsewhere){
+      alert(`${u.name}을(를) 퇴사 처리했습니다. 이제 대시보드에 로그인할 수 없습니다.\n\n※ 이 계정은 빌딩정보·허브 등 다른 시스템에서도 쓰고 있어 로그인 계정 자체는 남겨 두었습니다. 그쪽 접근도 막으려면 해당 시스템에서 따로 정리해 주세요.`);
+    }
+  }catch(e){
+    alert("퇴사 처리에 실패했습니다: " + (e.message || e));
+  }
+}
+
+async function restoreAccount(id){
+  if(!isOwner) return;
+  const u = retiredUsers.find(x => x.id === id);
+  if(!u) return;
+  if(!confirm(`${u.name}(${u.id})을(를) 복직 처리할까요?\n다시 로그인할 수 있고 명단에 돌아옵니다. 비밀번호는 퇴사 전 그대로입니다.`)) return;
+  try{
+    await sbAdmin("restore", { login_id: u.id });
+    addLog("change", "복직 처리: " + u.name);
+    await persist("복직 처리: " + u.name, { immediate: true, noLog: true });
+    await reloadAccounts();
+    openAccounts();
+  }catch(e){
+    alert("복직 처리에 실패했습니다: " + (e.message || e));
   }
 }
 
@@ -2818,6 +2885,7 @@ async function fetchRemoteRaw(){
   lastRemoteReadAt = Date.now();
   if(!data || typeof data !== "object") throw new Error("서버 응답 형식이 올바르지 않습니다.");
   sbMe = data.me || null;
+  retiredUsers = Array.isArray(data.retiredUsers) ? data.retiredUsers : [];
   wsInfo = data.ws || null;
   wsList = Array.isArray(data.workspaces) ? data.workspaces : [];
   if(wsInfo){ try{ localStorage.setItem(WS_KEY, wsInfo.id); }catch(e){} }
@@ -4116,7 +4184,8 @@ function myRead(){
 
 // 전달사항 아래에 "누가 확인했는지" 줄을 그린다.
 function renderNoticeReads(){
-  const reads = noticeReads();
+  // 퇴사 처리·삭제된 사람의 확인 기록은 자료로는 남기고 화면 목록에서만 뺀다
+  const reads = noticeReads().filter(r => findUser(r.userId));
   const total = users.length;
   const readIds = new Set(reads.map(r => r.userId));
   const unread = users.filter(u => !readIds.has(u.id));
@@ -4724,9 +4793,11 @@ function openMemoNoteForm(m){
   if(!currentUser){ alert("로그인 후 작성할 수 있습니다."); return; }
   // 새로 쓸 때는 나 말고 첫 번째 사람을 기본으로 고른다
   const defTo = m ? m.toUserId : ((users.find(u => u.id !== currentUser.id) || users[0] || {}).id);
-  const opts = users.map(u =>
+  let opts = users.map(u =>
     `<option value="${escapeHtml(u.id)}" ${u.id === defTo ? 'selected' : ''}>${escapeHtml(u.name)} (${escapeHtml(u.id)})</option>`
   ).join("");
+  // 받는 사람이 퇴사 처리된 건을 고칠 때 받는 사람이 슬쩍 바뀌지 않게 그대로 둔다
+  if(m && !findUser(m.toUserId)) opts = `<option value="${escapeHtml(m.toUserId)}" selected>${escapeHtml(m.toName || m.toUserId)} (퇴사)</option>` + opts;
   openModal(`
     <h3>${m ? '개인 전달사항 수정' : '개인 전달사항 작성'}</h3>
     <div class="field">
@@ -4764,7 +4835,9 @@ function saveMemoNote(id){
   const toId = document.getElementById("memoTo").value;
   const text = document.getElementById("memoNoteText").value.trim();
   if(!text){ alert("내용을 입력해주세요."); return; }
-  const target = findUser(toId);
+  const editing = id ? memos.find(x => x.id === id) : null;
+  // 퇴사한 사람 앞으로 온 건을 고칠 때는 받는 사람을 그대로 유지한다
+  const target = findUser(toId) || ((editing && editing.toUserId === toId) ? { id: toId, name: editing.toName || toId } : null);
   if(!target){ alert("받는 사람을 선택해주세요."); return; }
   const secret = !!(document.getElementById("memoSecret") || {}).checked;
   const now = new Date().toISOString();
