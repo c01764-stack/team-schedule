@@ -466,6 +466,28 @@
   .memo-empty{color:var(--sub);}
   /* 업무 기타 내용 — 기록(notes) 목록. 팀원은 추가만, 수정·삭제는 관리자만 */
   .memo-view-btn .tn-cnt{display:inline-block;margin-left:4px;background:#ede9fe;color:#6d28d9;border-radius:999px;padding:0 6px;font-size:11.5px;}
+  .tf-chip{display:inline-flex;align-items:center;gap:3px;margin-left:6px;vertical-align:1px;border:1px solid var(--border);background:var(--card);color:var(--blue);font-weight:700;font-size:12.5px;line-height:1;padding:3px 8px 3px 6px;border-radius:999px;cursor:pointer;white-space:nowrap;}
+  .tf-chip svg{width:13px;height:13px;flex:none;}
+  .tf-chip:hover{border-color:var(--blue);}
+  .tf-chip.empty{color:var(--sub);border-style:dashed;opacity:.45;padding:3px 6px;}
+  tr:hover .tf-chip.empty,.tf-chip.empty:focus-visible{opacity:1;}
+  @media (hover:none){ .tf-chip.empty{opacity:.7;} }
+  .tf-list{display:flex;flex-direction:column;gap:6px;margin:4px 0 12px;}
+  .tf-row{display:flex;align-items:center;gap:10px;padding:8px 10px;border:1px solid var(--border);border-radius:10px;background:var(--card);}
+  .tf-info{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px;}
+  .tf-name{display:block;max-width:100%;text-align:left;border:none;background:none;color:var(--text);font:inherit;font-weight:700;font-size:14px;cursor:pointer;padding:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+  .tf-name:hover{color:var(--blue);text-decoration:underline;}
+  .tf-meta{font-size:12.5px;color:var(--sub);white-space:nowrap;}
+  .tf-act{border:1px solid var(--border);background:transparent;color:var(--text);font-size:12.5px;font-weight:700;padding:4px 10px;border-radius:999px;cursor:pointer;white-space:nowrap;}
+  .tf-act.del{color:var(--red);}
+  .tf-empty{padding:14px;border:1px dashed var(--border);border-radius:10px;color:var(--sub);font-size:13.5px;text-align:center;margin:4px 0 12px;}
+  .tf-up{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px;}
+  .tf-up label.btn-primary{cursor:pointer;display:inline-block;}
+  .tf-up .hint{font-size:12.5px;color:var(--sub);}
+  .tf-log{font-size:12.5px;color:var(--sub);}
+  .tf-log summary{cursor:pointer;font-weight:700;color:var(--text);margin-bottom:6px;}
+  .tf-log table{width:100%;border-collapse:collapse;}
+  .tf-log td{padding:4px 6px;border-top:1px solid var(--border);vertical-align:top;}
   .memo-add-btn{border:1.5px dashed var(--border);background:transparent;color:var(--violet);font-weight:700;font-size:13px;padding:4px 10px;border-radius:999px;cursor:pointer;white-space:nowrap;}
   .memo-add-btn:hover{border-color:var(--violet);background:var(--edu-tint);}
   .tn-list{display:flex;flex-direction:column;gap:10px;max-height:52vh;overflow-y:auto;padding-right:2px;}
@@ -2930,6 +2952,7 @@ async function loadRemoteData(){
   myReadDirty = null;
   userDirty.clear();
   syncCurrentUser();
+  setTimeout(() => loadTaskFiles(), 0);   // 첨부 서류 목록은 따로 읽는다
   return { isNew: false };
 }
 
@@ -3206,6 +3229,7 @@ async function refreshFromRemote(){
   syncCurrentUser();
   safeRender();
   if(isProjectsTab(activeTab) && !pjUploading) loadProjects();
+  if(!tfUploading) loadTaskFiles();
   return fresh;
 }
 
@@ -3633,7 +3657,7 @@ function taskRow(t, opts){
 
   return `
     <tr class="${info.overdue && !completed ? 'row-overdue' : ''} ${completed ? 'row-completed' : ''} ${held ? 'row-held' : ''}" onclick="toggleRowOpen(this, event)">
-      <td data-label="업무 내용">${escapeHtml(t.title)}</td>
+      <td data-label="업무 내용">${escapeHtml(t.title)}${taskClipHtml(t)}</td>
       <td data-label="담당자">${ownerLabel(t)}</td>
       <td data-label="마감일자">
         <div class="due-cell">
@@ -6704,6 +6728,188 @@ async function deleteProjectFile(fid){
   }catch(err){ /* 표에서는 이미 빠졌다. 저장소 쪽 찌꺼기는 관리자가 정리 */ }
 }
 
+// ── 업무 첨부 서류 ─────────────────────────────────────────
+// 파일은 프로젝트 파일과 같은 저장소(ts-project-files)의 <공간>/task/<업무id>/ 아래에 두고,
+// 목록·이력은 서버 표(ts_task_files / ts_task_file_logs)에만 있다. 업무 자료(data)에는 아무것도 넣지 않는다.
+// 올리기: 관리자·정/부 담당자·등록한 본인 / 내려받기: 같은 팀 누구나 / 삭제: 올린 본인·관리자.
+let taskFiles = [], taskFileLogs = [];
+let tfMyUid = null, tfLoading = false, tfUploading = null, tfSig = "";
+function taskFilesOf(id){ return taskFiles.filter(f => f.taskId === id); }
+function canAttachTaskFile(t){ return !!currentUser && !!t && (isAdmin || isTaskOwner(t) || isTaskCreator(t)); }
+function tfCanRemove(f){ return isAdmin || !!(currentUser && f.byUserId && tfMyUid && String(f.byUserId) === String(tfMyUid)); }
+const TF_CLIP = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10.5 4.5 5.6 9.4a1.4 1.4 0 0 0 2 2l5-5a2.8 2.8 0 0 0-4-4l-5 5a4.2 4.2 0 0 0 6 6l4.4-4.4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+function taskClipHtml(t){
+  if(!currentUser) return "";
+  const n = taskFilesOf(t.id).length;
+  if(n) return `<button type="button" class="tf-chip" onclick="openTaskFiles('${t.id}')" title="첨부 서류 ${n}건 보기">${TF_CLIP}${n}</button>`;
+  if(canAttachTaskFile(t)) return `<button type="button" class="tf-chip empty" onclick="openTaskFiles('${t.id}')" title="관련 서류 첨부" aria-label="관련 서류 첨부">${TF_CLIP}</button>`;
+  return "";
+}
+function tfModalOpenFor(){
+  const el = document.getElementById("tfModal");
+  return el && document.getElementById("modalOverlay").classList.contains("open") ? el.dataset.task : null;
+}
+async function loadTaskFiles(){
+  if(!currentUser || !wsInfo || tfLoading) return;
+  tfLoading = true;
+  try{
+    const r = await sbRpc("ts_task_files_load", { p_ws: wsInfo.id });
+    taskFiles = Array.isArray(r && r.files) ? r.files : [];
+    taskFileLogs = Array.isArray(r && r.logs) ? r.logs : [];
+    tfMyUid = (r && r.uid) || null;
+  }catch(err){
+    if(err && err.auth){ tfLoading = false; handleAuthLost(); return; }
+    console.warn("첨부 서류 목록을 읽지 못했습니다", err);
+    tfLoading = false; return;
+  }
+  tfLoading = false;
+  const sig = taskFiles.map(f => f.id).join(",") + "|" + taskFileLogs.length;
+  const changed = sig !== tfSig; tfSig = sig;
+  if(!changed) return;
+  const open = tfModalOpenFor();
+  if(open){ renderContent(); renderTaskFilesModal(open); }   // 뒤쪽 표의 클립 숫자도 같이 맞춘다
+  else if(!isEditingField()) renderContent();
+}
+function tfActLabel(a){ return a === "upload" ? "올림" : a === "download" ? "받음" : a === "remove" ? "삭제" : a; }
+function fmtTfAt(at){
+  const d = new Date(at); if(isNaN(d)) return "";
+  const y = d.getFullYear() === new Date().getFullYear() ? "" : d.getFullYear() + "-";
+  return `${y}${pad2(d.getMonth()+1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+}
+function openTaskFiles(id){
+  if(!currentUser){ needLogin(); return; }
+  const t = tasks.find(x => x.id === id); if(!t) return;
+  renderTaskFilesModal(id);
+  loadTaskFiles();
+}
+function renderTaskFilesModal(id){
+  const t = tasks.find(x => x.id === id); if(!t){ closeModal(); return; }
+  const files = taskFilesOf(id);
+  const logs = taskFileLogs.filter(l => l.taskId === id);
+  const canUp = canAttachTaskFile(t);
+  const busy = tfUploading === id;
+  const list = files.length
+    ? `<div class="tf-list">${files.map(f => `
+        <div class="tf-row">
+          <div class="tf-info">
+            <button type="button" class="tf-name" onclick="downloadTaskFile('${f.id}')" title="${escapeHtml(f.name)} — 내려받기">${escapeHtml(f.name)}</button>
+            <span class="tf-meta">${fmtBytes(f.size)} · ${escapeHtml(f.byName || '')} · ${fmtTfAt(f.at)}</span>
+          </div>
+          <button type="button" class="tf-act" onclick="downloadTaskFile('${f.id}')">받기</button>
+          ${tfCanRemove(f) ? `<button type="button" class="tf-act del" onclick="removeTaskFile('${f.id}')">삭제</button>` : ''}
+        </div>`).join("")}</div>`
+    : `<div class="tf-empty">첨부된 서류가 없습니다.</div>`;
+  const up = canUp ? `
+    <div class="tf-up">
+      ${busy ? `<span class="btn-primary" style="opacity:.6;">올리는 중…</span>`
+             : `<label class="btn-primary" for="tfInput">서류 첨부</label>
+                <input type="file" id="tfInput" multiple style="display:none" onchange="uploadTaskFiles('${id}', this.files)">`}
+      <span class="hint">파일당 50MB까지 · 여러 개 선택 가능</span>
+    </div>` : "";
+  const logHtml = logs.length ? `
+    <details class="tf-log">
+      <summary>올리기·받기 이력 ${logs.length}건</summary>
+      <table>${logs.slice(0, 200).map(l => `<tr><td style="white-space:nowrap;">${fmtTfAt(l.at)}</td><td style="white-space:nowrap;">${escapeHtml(l.name || '')}</td><td style="white-space:nowrap;">${tfActLabel(l.action)}</td><td>${escapeHtml(l.detail || '')}</td></tr>`).join("")}</table>
+    </details>` : "";
+  openModal(`
+    <div id="tfModal" data-task="${escapeHtml(id)}">
+      <h3>첨부 서류 — ${escapeHtml(t.title)}</h3>
+      ${list}
+      ${up}
+      ${logHtml}
+      <div class="modal-actions"><button class="btn-ghost" onclick="closeModal(); renderContent();">닫기</button></div>
+    </div>
+  `, true);
+}
+async function uploadTaskFiles(id, fileList){
+  if(!currentUser){ needLogin(); return; }
+  const t = tasks.find(x => x.id === id); if(!t) return;
+  if(!canAttachTaskFile(t)){ alert("관리자, 정·부 담당자, 등록한 본인만 서류를 첨부할 수 있습니다."); return; }
+  const files = Array.from(fileList || []);
+  if(!files.length) return;
+  const tooBig = files.filter(f => f.size > PJ_MAX_BYTES);
+  if(tooBig.length) alert("50MB를 넘는 파일은 올릴 수 없습니다:\n" + tooBig.map(f => f.name).join("\n"));
+  const ok = files.filter(f => f.size <= PJ_MAX_BYTES);
+  if(!ok.length) return;
+  // 방금 추가한 업무는 서버에 저장된 뒤에야 첨부할 수 있다
+  if(taskDirty.has(id)){
+    try{ await persist("", { immediate: true }); }catch(e){}
+    if(taskDirty.has(id)){ alert("업무를 저장하는 중입니다. 몇 초 뒤 다시 첨부해주세요."); return; }
+  }
+  tfUploading = id; renderTaskFilesModal(id);
+  const failed = [];
+  for(const f of ok){
+    const fid = "tf" + cid().slice(1) + Date.now().toString(36);
+    const path = `${wsInfo.id}/task/${id}/${fid}.${pjSafeExt(f.name)}`;
+    try{
+      await sbStorage("POST", "object/" + PJ_BUCKET + "/" + path, {
+        headers: { "Content-Type": f.type || "application/octet-stream", "x-upsert": "false" }, body: f });
+      await sbRpc("ts_task_file_add", { p: { id: fid, taskId: id, name: f.name, path, size: f.size, mime: f.type || "" } });
+    }catch(err){
+      if(err && err.auth){ tfUploading = null; handleAuthLost(); return; }
+      failed.push(f.name + " (" + (err.message || err) + ")");
+      try{ await sbStorage("DELETE", "object/" + PJ_BUCKET, { headers: { "Content-Type": "application/json" }, body: JSON.stringify({ prefixes: [path] }) }); }catch(e){}
+    }
+  }
+  tfUploading = null;
+  tfSig = "";            // 다시 그리게
+  await loadTaskFiles();
+  if(tfModalOpenFor() === id) renderTaskFilesModal(id);
+  if(ok.length > failed.length) persist(`서류 첨부: ${t.title} (${ok.length - failed.length}건)`);
+  if(failed.length) alert("올리지 못한 파일:\n" + failed.join("\n"));
+}
+async function downloadTaskFile(fid){
+  if(!currentUser){ needLogin(); return; }
+  const f = taskFiles.find(x => x.id === fid); if(!f) return;
+  try{
+    const token = await sbAccessToken();
+    if(!token){ needLogin(); return; }
+    const res = await fetch(SB_URL + "/storage/v1/object/authenticated/" + PJ_BUCKET + "/" + f.path, {
+      headers: { "apikey": SB_KEY, "Authorization": "Bearer " + token } });
+    if(!res.ok){
+      let msg = "HTTP " + res.status;
+      try{ const j = await res.json(); msg = j.message || j.error || msg; }catch(e){}
+      if(res.status === 401){ handleAuthLost(); return; }
+      throw new Error(msg);
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url; a.download = f.name; a.rel = "noopener";
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+    sbRpc("ts_task_file_log", { p_file_id: fid }).then(() => loadTaskFiles()).catch(() => {});
+  }catch(err){
+    if(err && err.auth){ handleAuthLost(); return; }
+    alert("내려받지 못했습니다: " + (err.message || err));
+  }
+}
+async function removeTaskFile(fid){
+  const f = taskFiles.find(x => x.id === fid); if(!f) return;
+  if(!confirm(`"${f.name}" 서류를 삭제할까요? 되돌릴 수 없습니다.`)) return;
+  let r = null;
+  try{ r = await sbRpc("ts_task_file_remove", { p_file_id: fid }); }
+  catch(err){
+    if(err && err.auth){ handleAuthLost(); return; }
+    alert((err && err.message) || "삭제하지 못했습니다."); return;
+  }
+  if(r && r.ok){
+    try{ await sbStorage("DELETE", "object/" + PJ_BUCKET, { headers: { "Content-Type": "application/json" }, body: JSON.stringify({ prefixes: [r.path || f.path] }) }); }catch(e){}
+  }
+  tfSig = "";
+  await loadTaskFiles();
+  if(tfModalOpenFor() === f.taskId) renderTaskFilesModal(f.taskId);
+}
+// 업무를 지울 때 첨부도 함께 정리(관리자). 실패해도 업무 삭제는 그대로 진행한다.
+async function removeTaskFilesQuiet(list){
+  const paths = [];
+  for(const f of list){
+    try{ const r = await sbRpc("ts_task_file_remove", { p_file_id: f.id }); if(r && r.ok) paths.push(r.path || f.path); }catch(e){}
+  }
+  if(paths.length){ try{ await sbStorage("DELETE", "object/" + PJ_BUCKET, { headers: { "Content-Type": "application/json" }, body: JSON.stringify({ prefixes: paths }) }); }catch(e){} }
+  taskFiles = taskFiles.filter(f => !list.some(x => x.id === f.id));
+}
+
 function renderContent(){
   const el = document.getElementById("content");
   if(activeTab === "all"){
@@ -7101,7 +7307,9 @@ function reopenTask(id){
 
 function deleteTask(id){
   if(!isAdmin){ alert("관리자 모드에서만 삭제할 수 있습니다."); return; }
-  if(!confirm("이 업무를 삭제할까요?")) return;
+  const tfList = taskFilesOf(id);
+  if(!confirm(tfList.length ? `이 업무를 삭제할까요?\n첨부 서류 ${tfList.length}건도 함께 삭제됩니다.` : "이 업무를 삭제할까요?")) return;
+  if(tfList.length) removeTaskFilesQuiet(tfList);
   const removed = tasks.find(t=>t.id===id);
   tasks = tasks.filter(t=>t.id!==id);
   taskDirty.set(id, 'DELETE');
