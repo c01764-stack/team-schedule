@@ -469,9 +469,7 @@
   .tf-chip{display:inline-flex;align-items:center;gap:3px;margin-left:6px;vertical-align:1px;border:1px solid var(--border);background:var(--card);color:var(--blue);font-weight:700;font-size:12.5px;line-height:1;padding:3px 8px 3px 6px;border-radius:999px;cursor:pointer;white-space:nowrap;}
   .tf-chip svg{width:13px;height:13px;flex:none;}
   .tf-chip:hover{border-color:var(--blue);}
-  .tf-chip.empty{color:var(--sub);border-style:dashed;opacity:.45;padding:3px 6px;}
-  tr:hover .tf-chip.empty,.tf-chip.empty:focus-visible{opacity:1;}
-  @media (hover:none){ .tf-chip.empty{opacity:.7;} }
+  .modal-actions .tf-open-btn{margin-right:auto;}
   .tf-list{display:flex;flex-direction:column;gap:6px;margin:4px 0 12px;}
   .tf-row{display:flex;align-items:center;gap:10px;padding:8px 10px;border:1px solid var(--border);border-radius:10px;background:var(--card);}
   .tf-info{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px;}
@@ -526,7 +524,7 @@
   .modal-box label{display:block;font-size:13px;color:var(--sub);margin-bottom:4px;font-weight:700;}
   .modal-box input{width:100%;padding:9px 10px;border:2px solid var(--border);border-radius:12px;font-size:14.5px;font-family:inherit;}
   .modal-box input:focus{outline:none;border-color:var(--violet);}
-  .modal-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:16px;}
+  .modal-actions{display:flex;justify-content:flex-end;flex-wrap:wrap;gap:8px;margin-top:16px;}
   /* 접속 시 뜨는 정기업무 알림 팝업 */
   .rt-popup-lead{font-size:14.5px;line-height:1.65;color:var(--text);margin:0 0 4px;}
   .rt-popup-list{display:flex;flex-direction:column;gap:10px;margin-top:10px;}
@@ -6742,8 +6740,7 @@ function taskClipHtml(t){
   if(!currentUser) return "";
   const n = taskFilesOf(t.id).length;
   if(n) return `<button type="button" class="tf-chip" onclick="openTaskFiles('${t.id}')" title="첨부 서류 ${n}건 보기">${TF_CLIP}${n}</button>`;
-  if(canAttachTaskFile(t)) return `<button type="button" class="tf-chip empty" onclick="openTaskFiles('${t.id}')" title="관련 서류 첨부" aria-label="관련 서류 첨부">${TF_CLIP}</button>`;
-  return "";
+  return "";   // 첨부가 없으면 아무것도 표시하지 않는다 (첨부는 '기타'·'수정' 창의 [서류 첨부] 버튼으로)
 }
 function tfModalOpenFor(){
   const el = document.getElementById("tfModal");
@@ -7745,6 +7742,7 @@ function openEditTask(id){
     ${histHtml}
     <p class="report-hint" style="margin:0;">${isAdmin ? '정·부 담당자 모두 이 업무의 진행율을 수정할 수 있습니다. 완료 처리는 관리자만 합니다.' : '내가 등록한 업무는 완료 처리 전까지 내용과 담당자를 고칠 수 있습니다.'}</p>
     <div class="modal-actions">
+      ${canAttachTaskFile(t) ? `<button class="btn-ghost tf-open-btn" onclick="openTaskFiles('${t.id}')">📎 서류 첨부${taskFilesOf(t.id).length ? ' ' + taskFilesOf(t.id).length : ''}</button>` : ''}
       <button class="btn-ghost" onclick="closeModal()">취소</button>
       <button class="btn-primary" onclick="saveTaskEdit('${t.id}')">저장</button>
     </div>
@@ -7938,6 +7936,7 @@ function openTaskNotes(id, focusAdd){
       ${isAdmin ? '' : '<div class="tn-note">※ 저장한 기록은 실수로 지워지지 않도록 수정·삭제할 수 없습니다. (관리자만 가능)</div>'}
     </div>` : ''}
     <div class="modal-actions">
+      ${canAttachTaskFile(t) ? `<button class="btn-ghost tf-open-btn" onclick="openTaskFiles('${t.id}')">📎 서류 첨부${taskFilesOf(t.id).length ? ' ' + taskFilesOf(t.id).length : ''}</button>` : ''}
       <button class="btn-ghost" onclick="closeModal()">닫기</button>
       ${canAdd ? `<button class="btn-primary" onclick="addTaskNote('${t.id}')">기록 추가</button>` : ''}
     </div>
