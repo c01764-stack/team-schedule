@@ -3526,6 +3526,9 @@ function canEditProgress(t){ return isAdmin || isTaskOwner(t); }
 // 기타 내용: 관리자와 정·부 담당자가 새 기록을 '추가'할 수 있다.
 // 이미 남긴 기록의 수정·삭제는 관리자만 (실수로 지우는 것 방지).
 function canAddTaskNote(t){ return !!currentUser && (isAdmin || isTaskOwner(t)); }
+// 업무 내용·담당자(정·부) 수정: 관리자, 또는 그 업무를 등록한 본인(완료 처리 전까지).
+function isTaskCreator(t){ return !!currentUser && !!t.createdById && t.createdById === currentUser.id; }
+function canEditTaskInfo(t){ return !!currentUser && (isAdmin || (isTaskCreator(t) && !isTaskDone(t))); }
 // 완료의 기준은 진행율 100%가 아니라 관리자의 완료 처리(completedAt)다.
 // 담당자가 100%까지 올려도 관리자가 확인하기 전에는 "완료 대기"로 남는다.
 function isTaskDone(t){ return !!t.completedAt; }
@@ -3590,7 +3593,7 @@ function taskRow(t, opts){
   const adminBtns = held
     ? `
         <button onclick="openEditDue('${t.id}')" title="마감일 변경">마감일</button>
-        <button onclick="openEditOwner('${t.id}')" title="담당자 변경">담당</button>
+        <button onclick="openEditTask('${t.id}')" title="업무 내용·담당자 수정">수정</button>
         <button onclick="openTaskNotes('${t.id}')" title="기타 내용 보기·편집">기타</button>
         <button onclick="unholdTask('${t.id}')" title="보류를 풀고 진행 목록으로 되돌리기">보류해제</button>
         <button class="del" onclick="deleteTask('${t.id}')" title="삭제">삭제</button>
@@ -3598,14 +3601,14 @@ function taskRow(t, opts){
     : completed
     ? `
         <button onclick="openEditDue('${t.id}')" title="마감일 변경">마감일</button>
-        <button onclick="openEditOwner('${t.id}')" title="담당자 변경">담당</button>
+        <button onclick="openEditTask('${t.id}')" title="업무 내용·담당자 수정">수정</button>
         <button onclick="openTaskNotes('${t.id}')" title="기타 내용 보기·편집">기타</button>
         <button onclick="reopenTask('${t.id}')" title="완료 취소">완료취소</button>
         <button class="del" onclick="deleteTask('${t.id}')" title="삭제">삭제</button>
       `
     : `
         <button onclick="openEditDue('${t.id}')" title="마감일 변경">마감일</button>
-        <button onclick="openEditOwner('${t.id}')" title="담당자 변경">담당</button>
+        <button onclick="openEditTask('${t.id}')" title="업무 내용·담당자 수정">수정</button>
         <button onclick="editProgress('${t.id}')" title="진행율 변경">진행율</button>
         <button onclick="openTaskNotes('${t.id}')" title="기타 내용 보기·편집">기타</button>
         <button onclick="holdTask('${t.id}')" title="보류 처리 — 보류된 업무로 옮기기">보류</button>
@@ -3614,6 +3617,7 @@ function taskRow(t, opts){
       `;
   // 팀원(정·부 담당)은 진행율 수정 + 기타 내용 추가만.
   const memberBtns =
+    (canEditTaskInfo(t) ? `<button onclick="openEditTask('${t.id}')" title="업무 내용·담당자 수정 (등록한 본인)">수정</button>` : '') +
     (canProg ? `<button onclick="editProgress('${t.id}')" title="진행율 변경">진행율</button>` : '') +
     (canAddTaskNote(t) ? `<button onclick="openTaskNotes('${t.id}', true)" title="기타 내용 추가">기타</button>` : '');
   const actions = isAdmin
@@ -7498,49 +7502,88 @@ function fillOwnerSelects(){
   if(keep2 && findUser(keep2)) s2.value = keep2;
 }
 
-// 관리자가 기존 업무의 정·부 담당자를 바꾼다
-function openEditOwner(id){
-  if(!isAdmin){ alert("관리자만 담당자를 바꿀 수 있습니다."); return; }
+// 업무 내용과 정·부 담당자를 고친다 — 관리자, 또는 등록한 본인(완료 전)
+function openEditTask(id){
   const t = tasks.find(x=>x.id===id);
   if(!t) return;
+  if(!canEditTaskInfo(t)){ alert("관리자 또는 업무를 등록한 본인만 수정할 수 있습니다."); return; }
   const ids = taskOwnerIds(t);
   const inp = "width:100%;padding:9px 10px;border:2px solid var(--border);border-radius:12px;font-size:14.5px;font-family:inherit;background:var(--card);color:var(--text);";
+  // 명단에 없는 사람(퇴사 등)이 담당으로 남아 있으면 그대로 고를 수 있게 앞에 붙여 둔다
+  const extra = (sel, name) => (sel && !findUser(sel)) ? `<option value="${escapeHtml(sel)}" selected>${escapeHtml(name || sel)} (명단 밖)</option>` : '';
   const opt = (sel) => users.map(u =>
     `<option value="${escapeHtml(u.id)}" ${u.id === sel ? 'selected' : ''}>${escapeHtml(u.name)} (${escapeHtml(u.id)})</option>`).join("");
+  const hist = Array.isArray(t.editHistory) ? t.editHistory.slice(-5).reverse() : [];
+  const histHtml = hist.length ? `
+    <div class="field">
+      <label>최근 수정 이력</label>
+      <div style="font-size:13px;color:var(--sub);line-height:1.6;">${hist.map(h =>
+        `${escapeHtml(fmtLocalDate(new Date(h.at)))} ${escapeHtml(h.byName || '')} — ${escapeHtml(h.what || '')}`).join('<br>')}</div>
+    </div>` : '';
   openModal(`
-    <h3>담당자 변경 — ${escapeHtml(t.title)}</h3>
+    <h3>업무 수정</h3>
+    <div class="field">
+      <label>업무 내용</label>
+      <textarea id="editTaskTitle" rows="2" style="${inp}resize:vertical;">${escapeHtml(t.title)}</textarea>
+    </div>
     <div class="field">
       <label>담당자 (정)</label>
-      <select id="ownSel1" style="${inp}">${opt(ids[0] || "")}</select>
+      <select id="ownSel1" style="${inp}">${extra(ids[0], t.owner)}${opt(ids[0] || "")}</select>
     </div>
     <div class="field">
       <label>담당자 (부)</label>
-      <select id="ownSel2" style="${inp}"><option value="">(없음)</option>${opt(ids[1] || "")}</select>
+      <select id="ownSel2" style="${inp}"><option value="">(없음)</option>${extra(ids[1], t.owner2)}${opt(ids[1] || "")}</select>
     </div>
-    <p class="report-hint" style="margin:0;">정·부 담당자 모두 이 업무의 진행율을 수정할 수 있습니다. 완료 처리는 관리자만 합니다.</p>
+    ${histHtml}
+    <p class="report-hint" style="margin:0;">${isAdmin ? '정·부 담당자 모두 이 업무의 진행율을 수정할 수 있습니다. 완료 처리는 관리자만 합니다.' : '내가 등록한 업무는 완료 처리 전까지 내용과 담당자를 고칠 수 있습니다.'}</p>
     <div class="modal-actions">
       <button class="btn-ghost" onclick="closeModal()">취소</button>
-      <button class="btn-primary" onclick="saveTaskOwner('${t.id}')">저장</button>
+      <button class="btn-primary" onclick="saveTaskEdit('${t.id}')">저장</button>
     </div>
   `);
 }
+// 예전 이름으로 부르는 곳이 남아 있어도 동작하게
+function openEditOwner(id){ openEditTask(id); }
 
-function saveTaskOwner(id){
-  if(!isAdmin){ alert("관리자만 바꿀 수 있습니다."); return; }
+function saveTaskEdit(id){
   const t = tasks.find(x=>x.id===id);
   if(!t) return;
-  const o1 = findUser(document.getElementById("ownSel1").value);
-  const o2 = findUser(document.getElementById("ownSel2").value);
+  if(!canEditTaskInfo(t)){ alert("관리자 또는 업무를 등록한 본인만 수정할 수 있습니다."); return; }
+  if(!canWrite()){ needLogin(); return; }
+  const title = document.getElementById("editTaskTitle").value.replace(/\s*\n\s*/g, " ").trim();
+  const v1 = document.getElementById("ownSel1").value;
+  const v2 = document.getElementById("ownSel2").value;
+  if(!title){ alert("업무 내용을 입력해주세요."); return; }
+  if(!v1){ alert("담당자(정)를 선택해주세요."); return; }
+  if(v2 && v2 === v1){ alert("정·부 담당자를 서로 다르게 선택해주세요."); return; }
+  const ids = taskOwnerIds(t);
+  // 명단 밖 사람을 그대로 둔 경우에는 원래 이름을 유지
+  const pick = (v, oldId, oldName) => { const u = findUser(v); return u ? {id:u.id, name:u.name} : (v && v === oldId ? {id:v, name:oldName} : null); };
+  const o1 = pick(v1, ids[0], t.owner);
+  const o2 = v2 ? pick(v2, ids[1], t.owner2) : null;
   if(!o1){ alert("담당자(정)를 선택해주세요."); return; }
-  if(o2 && o2.id === o1.id){ alert("정·부 담당자를 서로 다르게 선택해주세요."); return; }
-  const before = t.owner + (t.owner2 ? "/" + t.owner2 : "");
+
+  const beforeOwn = (t.owner || "") + (t.owner2 ? "/" + t.owner2 : "");
+  const afterOwn = o1.name + (o2 ? "/" + o2.name : "");
+  const titleChanged = title !== t.title;
+  const ownChanged = beforeOwn !== afterOwn || (t.ownerId || "") !== o1.id || (t.owner2Id || "") !== (o2 ? o2.id : "");
+  if(!titleChanged && !ownChanged){ closeModal(); return; }
+
+  const parts = [];
+  if(titleChanged) parts.push(`내용 "${t.title}" → "${title}"`);
+  if(ownChanged) parts.push(`담당 ${beforeOwn || '-'} → ${afterOwn}`);
+  const oldTitle = t.title;
+  t.title = title;
   t.owner = o1.name; t.ownerId = o1.id;
   t.owner2 = o2 ? o2.name : ""; t.owner2Id = o2 ? o2.id : "";
-  const after = t.owner + (t.owner2 ? "/" + t.owner2 : "");
+  if(!Array.isArray(t.editHistory)) t.editHistory = [];
+  t.editHistory.push({ at: new Date().toISOString(), byUserId: currentUser.id, byName: currentUser.name, what: parts.join(", ") });
+  if(t.editHistory.length > 50) t.editHistory = t.editHistory.slice(-50);
   taskDirty.set(t.id, t);
   closeModal(); render();
-  if(before !== after) persist(`담당자 변경: ${t.title} (${before} → ${after})`);
+  persist(`업무 수정: ${oldTitle} (${parts.join(", ")})`);
 }
+function saveTaskOwner(id){ saveTaskEdit(id); }
 
 // ── 접속·작성 이력 (관리자 전용) ───────────────────────────
 let logFilter = "all";
